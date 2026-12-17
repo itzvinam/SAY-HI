@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SayHi — No number. No Gmail. Just your ID.</title>
+<link rel="stylesheet" href="style.css">
+</head><body>
+<main id="app">
+  <section id="welcome">
+    <div class="moon">🌙</div>
+    <h1>SayHi</h1>
+    <p class="tagline">No number. No Gmail. Just your ID.</p>
+    <p class="sub">Enter and instantly get your own unique ID.<br>Share it, add friends by theirs, and talk.</p>
+    <input id="name" placeholder="Your name (optional)" maxlength="30" autocomplete="off">
+    <input id="pin" placeholder="Choose a secret PIN (4–8 digits)" inputmode="numeric" maxlength="8" autocomplete="off">
+    <button id="instant" class="primary">Get my ID ✨</button>
+    <div class="divider">already have an ID?</div>
+    <input id="loginId" placeholder="Your ID (MOON-XXXX-XXXX)" autocomplete="off">
+    <input id="loginPin" placeholder="Your PIN" inputmode="numeric" maxlength="8" autocomplete="off">
+    <button id="login">Log in</button>
+    <p id="welcomeError" class="error"></p>
+  </section>
+
+  <section id="home" hidden>
+    <header>
+      <div><strong>SayHi</strong> 🌙</div>
+      <button id="logout" class="ghost">Log out</button>
+    </header>
+    <div class="myid card">
+      <div class="avatar" id="myAvatar">🌙</div>
+      <div class="grow">
+        <div id="myName"></div>
+        <div class="idrow"><code id="myId"></code><button id="copyId" class="small">Copy</button></div>
+        <div class="hint" id="changesLeft"></div>
+      </div>
+    </div>
+    <div class="row">
+      <button id="editProfile" class="small">Edit name</button>
+      <button id="changeId" class="small">Change my ID</button>
+    </div>
+
+    <h2>Add a friend</h2>
+    <div class="row">
+      <input id="friendId" class="grow" placeholder="Friend's ID (MOON-XXXX-XXXX)" autocomplete="off">
+      <button id="addFriend" class="primary small">Add</button>
+    </div>
+    <p id="addMsg" class="hint"></p>
+
+    <div id="requestsWrap" hidden><h2>Requests</h2><ul id="requests" class="list"></ul></div>
+    <h2>Chats</h2>
+    <ul id="friends" class="list"></ul>
+    <p id="noFriends" class="hint">No chats yet. Share your ID with a friend, or add theirs above 💬</p>
+  </section>
+
+  <section id="chat" hidden>
+    <header>
+      <button id="back" class="ghost">←</button>
+      <div class="grow"><strong id="chatName"></strong><div class="hint" id="chatStatus"></div></div>
+    </header>
+    <div id="messages"></div>
+    <form id="sendForm">
+      <input id="msgText" class="grow" placeholder="Say hi…" maxlength="2000" autocomplete="off">
+      <button class="primary small" type="submit">Send</button>
+    </form>
+  </section>
+</main>
+<script src="app.js"></script>
+</body></html>

@@ -1,0 +1,59 @@
+'use strict';
+/* Smoke test: boots server on a temp DB, exercises the full flow. Run: npm test */
+const { spawn } = require('child_process');
+const fs = require('fs'); const os = require('os'); const path = require('path');
+const PORT = 3456, BASE = `http://localhost:${PORT}`;
+const dbPath = path.join(os.tmpdir(), 'sayhi-test-' + Date.now() + '.json');
+let failures = 0;
+const check = (name, cond) => { console.log((cond ? 'PASS' : 'FAIL') + ' ' + name); if (!cond) failures++; };
+async function call(method, p, token, body) {
+  const r = await fetch(BASE + p, { method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  return { status: r.status, data: await r.json().catch(() => ({})) };
+}
+(async () => {
+  const srv = spawn('node', ['server.js'], { cwd: __dirname, env: { ...process.env, PORT, DB_PATH: dbPath }, stdio: 'ignore' });
+  try {
+    for (let i = 0; i < 50; i++) { try { await fetch(BASE); break; } catch { await new Promise(r => setTimeout(r, 100)); } }
+
+    const a = await call('POST', '/api/instant', null, { name: 'Vinam', pin: '1234' });
+    check('instant ID for A', a.status === 201 && /^MOON-[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(a.data.user.id));
+    const b = await call('POST', '/api/instant', null, { name: 'Friend', pin: '5678' });
+    check('instant ID for B, unique', b.status === 201 && b.data.user.id !== a.data.user.id);
+    const ids = new Set();
+    for (let i = 0; i < 10; i++) ids.add((await call('POST', '/api/instant', null, { pin: '1111' })).data.user.id);
+    check('10 more IDs all unique', ids.size === 10 && !ids.has(a.data.user.id));
+
+    const login = await call('POST', '/api/login', null, { id: a.data.user.id, pin: '1234' });
+    check('login with ID+PIN', login.status === 200 && !!login.data.token);
+    check('wrong PIN rejected', (await call('POST', '/api/login', null, { id: a.data.user.id, pin: '9999' })).status === 401);
+
+    check('friend request', (await call('POST', '/api/friends/request', a.data.token, { id: b.data.user.id })).status === 201);
+    const bFriends = await call('GET', '/api/friends', b.data.token);
+    check('B sees incoming request', bFriends.data.incoming.length === 1);
+    check('accept request', (await call('POST', '/api/friends/respond', b.data.token, { fromId: a.data.user.id, accept: true })).status === 200);
+
+    const msg = await call('POST', '/api/messages', a.data.token, { toId: b.data.user.id, text: 'hi from test <script>alert(1)</script>' });
+    check('send message', msg.status === 201);
+    const thread = await call('GET', '/api/messages/' + a.data.user.id, b.data.token);
+    check('B fetches message', thread.data.messages.length === 1 && thread.data.messages[0].text.includes('hi from test'));
+    const threadA = await call('GET', '/api/messages/' + b.data.user.id, a.data.token);
+    check('seen tick set after B opened', !!threadA.data.messages[0].seenAt);
+
+    // change ID limit: 5 ok, 6th blocked; old IDs never reused
+    let lastId = a.data.user.id; const retired = [lastId];
+    for (let i = 0; i < 5; i++) {
+      const c = await call('POST', '/api/me/change-id', a.data.token);
+      check(`change ID #${i + 1} ok, left=${4 - i}`, c.status === 200 && c.data.idChangesLeft === 4 - i && !retired.includes(c.data.user.id));
+      retired.push(c.data.user.id); lastId = c.data.user.id;
+    }
+    check('6th change blocked', (await call('POST', '/api/me/change-id', a.data.token)).status === 403);
+    check('old ID lookup 404 (retired)', (await call('GET', '/api/users/' + retired[0], b.data.token)).status === 404);
+    const db = JSON.parse(fs.readFileSync(dbPath, 'utf8'));
+    check('usedIds keeps every retired ID', retired.every(id => db.usedIds.includes(id)));
+    check('friendship followed ID change', db.friendships.some(f => f.status === 'accepted' && (f.a === lastId || f.b === lastId)));
+  } finally {
+    srv.kill(); try { fs.unlinkSync(dbPath); } catch {}
+  }
+  console.log(failures ? `\n${failures} FAILURES` : '\nALL TESTS PASSED');
+  process.exit(failures ? 1 : 0);
+})();

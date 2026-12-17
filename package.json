@@ -1,0 +1,1 @@
+{"description":"SayHi — No number. No Gmail. Just your ID.","engines":{"node":">=18"},"license":"MIT","main":"server.js","name":"sayhi-app","scripts":{"start":"node server.js","test":"node test.js"},"version":"1.0.0"}

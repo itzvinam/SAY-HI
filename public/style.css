@@ -1,0 +1,27 @@
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:linear-gradient(180deg,#14142b,#1d1b3a 60%,#2a2350);color:#f4f1ff;min-height:100vh}
+main{max-width:520px;margin:0 auto;padding:20px 16px 40px}
+h1{font-size:52px;margin:4px 0;letter-spacing:-1px}h2{font-size:16px;margin:22px 0 8px;color:#cfc8ff}
+.moon{font-size:44px;text-align:center}#welcome{text-align:center;padding-top:8vh}
+.tagline{font-size:19px;color:#ffd9a0;font-weight:600}.sub{color:#bdb6e8;line-height:1.5}
+input{width:100%;padding:13px 14px;margin:6px 0;border-radius:14px;border:1px solid #443d7a;background:#211d45;color:#fff;font-size:16px}
+input::placeholder{color:#8f87c4}
+button{padding:13px 18px;border-radius:14px;border:1px solid #443d7a;background:#2c2760;color:#fff;font-size:16px;cursor:pointer}
+button.primary{background:linear-gradient(135deg,#ff9a8b,#ff6a88);border:none;font-weight:700;width:100%;margin-top:8px}
+button.small{width:auto;padding:9px 14px;font-size:14px;margin:0}
+button.ghost{background:none;border:none;color:#cfc8ff}
+.divider{margin:26px 0 10px;color:#8f87c4;font-size:13px}
+.error{color:#ff9a9a;min-height:20px}.hint{color:#a79fe0;font-size:13px}
+header{display:flex;align-items:center;gap:10px;padding:6px 0 14px}
+.card{background:#211d45;border:1px solid #443d7a;border-radius:18px;padding:16px}
+.myid{display:flex;gap:14px;align-items:center}.avatar{font-size:40px}
+.idrow{display:flex;gap:8px;align-items:center;margin:4px 0}code{font-size:19px;color:#ffd9a0;font-weight:700}
+.row{display:flex;gap:8px;align-items:center;margin-top:10px}.grow{flex:1}
+.list{list-style:none;padding:0;margin:0}.list li{display:flex;gap:12px;align-items:center;background:#211d45;border:1px solid #443d7a;border-radius:16px;padding:12px 14px;margin:8px 0;cursor:pointer}
+.dot{width:10px;height:10px;border-radius:50%;background:#6b649e;display:inline-block}.dot.on{background:#5eeaa0}
+.badge{background:#ff6a88;color:#fff;border-radius:999px;padding:1px 8px;font-size:12px;font-weight:700}
+#messages{display:flex;flex-direction:column;gap:8px;padding:10px 0 16px;min-height:55vh}
+.bubble{max-width:78%;padding:10px 14px;border-radius:18px;line-height:1.4;word-break:break-word}
+.bubble.me{align-self:flex-end;background:linear-gradient(135deg,#ff9a8b,#ff6a88);color:#fff;border-bottom-right-radius:6px}
+.bubble.them{align-self:flex-start;background:#2c2760;border-bottom-left-radius:6px}
+.tick{font-size:11px;opacity:.85;text-align:right}
+#sendForm{display:flex;gap:8px;position:sticky;bottom:12px}

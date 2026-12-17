@@ -1,0 +1,294 @@
+'use strict';
+/* SayHi — No number. No Gmail. Just your ID.
+   Zero-dependency Node.js app: HTTP API + Server-Sent Events + JSON file DB.
+   Deploy anywhere Node runs (Render free tier etc.). See README for persistence warning. */
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+
+const PORT = process.env.PORT || 3000;
+const DB_PATH = process.env.DB_PATH || path.join(__dirname, 'data', 'db.json');
+const PUBLIC_DIR = path.join(__dirname, 'public');
+const MAX_ID_CHANGES_PER_MONTH = 5;
+const ID_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // no I,L,O,0,1 (confusing)
+
+// ---------- DB ----------
+let db = { users: {}, usedIds: [], friendships: [], messages: [], sessions: {} };
+function loadDb() {
+  try { db = JSON.parse(fs.readFileSync(DB_PATH, 'utf8')); }
+  catch { saveDb(); }
+  db.users ||= {}; db.usedIds ||= []; db.friendships ||= []; db.messages ||= []; db.sessions ||= {};
+}
+let saveTimer = null;
+function saveDb() {
+  fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
+  const tmp = DB_PATH + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(db));
+  fs.renameSync(tmp, DB_PATH); // atomic-ish
+}
+function saveSoon() { clearTimeout(saveTimer); saveTimer = setTimeout(saveDb, 100); }
+loadDb();
+
+// ---------- helpers ----------
+const usedIdSet = () => new Set(db.usedIds);
+function generateId() {
+  const used = usedIdSet();
+  for (let attempt = 0; attempt < 1000; attempt++) {
+    const part = () => Array.from({ length: 4 }, () => ID_ALPHABET[crypto.randomInt(ID_ALPHABET.length)]).join('');
+    const id = `MOON-${part()}-${part()}`;
+    if (!used.has(id) && !db.users[id]) return id; // uniqueness enforced; never reused (usedIds keeps every ID ever issued)
+  }
+  throw new Error('Could not generate unique ID');
+}
+function hashPin(pin, salt = crypto.randomBytes(16).toString('hex')) {
+  const hash = crypto.scryptSync(String(pin), salt, 64).toString('hex');
+  return { salt, hash };
+}
+function verifyPin(pin, stored) {
+  const { hash } = hashPin(pin, stored.salt);
+  return crypto.timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(stored.hash, 'hex'));
+}
+const tokenHash = t => crypto.createHash('sha256').update(t).digest('hex');
+function createSession(userId) {
+  const token = crypto.randomBytes(32).toString('hex');
+  db.sessions[tokenHash(token)] = { userId, createdAt: Date.now() };
+  saveSoon();
+  return token;
+}
+function authUser(req) {
+  const m = /^Bearer\s+(.+)$/.exec(req.headers.authorization || '');
+  const token = m ? m[1] : new URL(req.url, 'http://x').searchParams.get('token');
+  if (!token) return null;
+  const s = db.sessions[tokenHash(token)];
+  return s ? db.users[s.userId] || null : null;
+}
+const monthKey = () => new Date().toISOString().slice(0, 7); // YYYY-MM (UTC)
+function idChangesLeft(user) {
+  const used = (user.idChanges && user.idChanges[monthKey()]) || 0;
+  return Math.max(0, MAX_ID_CHANGES_PER_MONTH - used);
+}
+const clean = (s, max) => String(s ?? '').trim().slice(0, max);
+const publicUser = u => u && ({ id: u.id, name: u.name, avatar: u.avatar, online: isOnline(u.id), lastSeen: u.lastSeen });
+
+// presence via SSE connections
+const sseClients = new Map(); // userId -> Set<res>
+const isOnline = id => sseClients.has(id) && sseClients.get(id).size > 0;
+function pushEvent(userId, event, data) {
+  const set = sseClients.get(userId);
+  if (!set) return;
+  for (const res of set) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+}
+function broadcastPresence(user) {
+  for (const f of friendsOf(user.id)) pushEvent(f, 'presence', { id: user.id, online: isOnline(user.id), lastSeen: user.lastSeen });
+}
+function friendsOf(id) {
+  const out = [];
+  for (const fr of db.friendships) {
+    if (fr.status !== 'accepted') continue;
+    if (fr.a === id) out.push(fr.b); else if (fr.b === id) out.push(fr.a);
+  }
+  return out;
+}
+const findFriendship = (a, b) => db.friendships.find(fr => (fr.a === a && fr.b === b) || (fr.a === b && fr.b === a));
+
+// basic rate limit: 120 req/min/IP, stricter for auth
+const rate = new Map();
+function rateLimited(ip, bucket, limit) {
+  const now = Date.now(), key = bucket + ':' + ip;
+  const arr = (rate.get(key) || []).filter(t => now - t < 60000);
+  arr.push(now); rate.set(key, arr);
+  return arr.length > limit;
+}
+
+// ---------- HTTP ----------
+function send(res, code, obj) {
+  const body = JSON.stringify(obj);
+  res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+  res.end(body);
+}
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let data = '';
+    req.on('data', c => { data += c; if (data.length > 20000) req.destroy(); });
+    req.on('end', () => { try { resolve(data ? JSON.parse(data) : {}); } catch { reject(new Error('bad json')); } });
+    req.on('error', reject);
+  });
+}
+const MIME = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.svg': 'image/svg+xml', '.png': 'image/png' };
+function serveStatic(req, res, pathname) {
+  const file = pathname === '/' ? 'index.html' : pathname.slice(1);
+  const full = path.normalize(path.join(PUBLIC_DIR, file));
+  if (!full.startsWith(PUBLIC_DIR) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) {
+    res.writeHead(404); return res.end('Not found');
+  }
+  res.writeHead(200, { 'Content-Type': MIME[path.extname(full)] || 'application/octet-stream' });
+  fs.createReadStream(full).pipe(res);
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://x');
+  const p = url.pathname;
+  const ip = req.headers['x-forwarded-for']?.split(',')[0] || req.socket.remoteAddress || 'unknown';
+  try {
+    if (!p.startsWith('/api/')) return serveStatic(req, res, p);
+    if (rateLimited(ip, 'api', 240)) return send(res, 429, { error: 'Too many requests, slow down.' });
+
+    // --- instant signup: enter app -> unique ID immediately ---
+    if (p === '/api/instant' && req.method === 'POST') {
+      if (rateLimited(ip, 'auth', 20)) return send(res, 429, { error: 'Too many signups, try again in a minute.' });
+      const body = await readBody(req);
+      let pin = clean(body.pin, 8);
+      let generatedPin = null;
+      if (!pin) { generatedPin = String(crypto.randomInt(100000, 1000000)); pin = generatedPin; }
+      if (!/^\d{4,8}$/.test(pin)) return send(res, 400, { error: 'PIN must be 4-8 digits.' });
+      const id = generateId();
+      const user = {
+        id, name: clean(body.name, 30) || 'SayHi friend',
+        avatar: clean(body.avatar, 8) || '🌙',
+        pin: hashPin(pin), createdAt: Date.now(), lastSeen: Date.now(), idChanges: {},
+      };
+      db.users[id] = user;
+      db.usedIds.push(id); // never reused, even after change/delete
+      saveDb();
+      return send(res, 201, { user: publicUser(user), token: createSession(id), idChangesLeft: idChangesLeft(user), ...(generatedPin ? { generatedPin } : {}) });
+    }
+
+    // --- login back with ID + PIN ---
+    if (p === '/api/login' && req.method === 'POST') {
+      if (rateLimited(ip, 'auth', 20)) return send(res, 429, { error: 'Too many tries, wait a minute.' });
+      const body = await readBody(req);
+      const user = db.users[clean(body.id, 20).toUpperCase()];
+      if (!user || !verifyPin(clean(body.pin, 8), user.pin)) return send(res, 401, { error: 'Wrong ID or PIN.' });
+      user.lastSeen = Date.now(); saveSoon();
+      return send(res, 200, { user: publicUser(user), token: createSession(user.id), idChangesLeft: idChangesLeft(user) });
+    }
+
+    const me = authUser(req);
+    if (!me) return send(res, 401, { error: 'Please log in.' });
+
+    if (p === '/api/me' && req.method === 'GET')
+      return send(res, 200, { user: publicUser(me), idChangesLeft: idChangesLeft(me) });
+
+    if (p === '/api/me' && req.method === 'PATCH') {
+      const body = await readBody(req);
+      if (body.name !== undefined) me.name = clean(body.name, 30) || me.name;
+      if (body.avatar !== undefined) me.avatar = clean(body.avatar, 8) || me.avatar;
+      saveSoon();
+      return send(res, 200, { user: publicUser(me), idChangesLeft: idChangesLeft(me) });
+    }
+
+    // --- change ID: max 5/month, old ID retired forever ---
+    if (p === '/api/me/change-id' && req.method === 'POST') {
+      if (idChangesLeft(me) <= 0)
+        return send(res, 403, { error: `ID change limit reached (${MAX_ID_CHANGES_PER_MONTH}/month). Try next month.`, idChangesLeft: 0 });
+      const oldId = me.id;
+      const newId = generateId();
+      me.idChanges[monthKey()] = (me.idChanges[monthKey()] || 0) + 1;
+      delete db.users[oldId];
+      me.id = newId;
+      db.users[newId] = me;
+      db.usedIds.push(newId); // oldId stays in usedIds -> never reused
+      for (const fr of db.friendships) { if (fr.a === oldId) fr.a = newId; if (fr.b === oldId) fr.b = newId; }
+      for (const m of db.messages) { if (m.from === oldId) m.from = newId; if (m.to === oldId) m.to = newId; }
+      for (const s of Object.values(db.sessions)) if (s.userId === oldId) s.userId = newId;
+      saveDb();
+      for (const f of friendsOf(newId)) pushEvent(f, 'friend-id-changed', { oldId, newId });
+      return send(res, 200, { user: publicUser(me), idChangesLeft: idChangesLeft(me), oldId });
+    }
+
+    // --- lookup by ID ---
+    const lookup = /^\/api\/users\/(.+)$/.exec(p);
+    if (lookup && req.method === 'GET') {
+      const u = db.users[decodeURIComponent(lookup[1]).toUpperCase()];
+      if (!u) return send(res, 404, { error: 'No one with that ID.' });
+      const fr = findFriendship(me.id, u.id);
+      return send(res, 200, { user: publicUser(u), relation: !fr ? 'none' : fr.status === 'accepted' ? 'friends' : fr.a === me.id ? 'requested' : 'incoming' });
+    }
+
+    // --- friend request ---
+    if (p === '/api/friends/request' && req.method === 'POST') {
+      const body = await readBody(req);
+      const targetId = clean(body.id, 20).toUpperCase();
+      if (targetId === me.id) return send(res, 400, { error: "That's your own ID 🙂" });
+      if (!db.users[targetId]) return send(res, 404, { error: 'No one with that ID.' });
+      const existing = findFriendship(me.id, targetId);
+      if (existing) return send(res, 409, { error: existing.status === 'accepted' ? 'Already friends.' : 'Request already pending.' });
+      db.friendships.push({ a: me.id, b: targetId, status: 'pending', createdAt: Date.now() });
+      saveDb();
+      pushEvent(targetId, 'friend-request', { from: publicUser(me) });
+      return send(res, 201, { ok: true });
+    }
+
+    if (p === '/api/friends/respond' && req.method === 'POST') {
+      const body = await readBody(req);
+      const fromId = clean(body.fromId, 20).toUpperCase();
+      const fr = db.friendships.find(f => f.a === fromId && f.b === me.id && f.status === 'pending');
+      if (!fr) return send(res, 404, { error: 'No pending request from that ID.' });
+      if (body.accept) { fr.status = 'accepted'; pushEvent(fromId, 'friend-accepted', { from: publicUser(me) }); }
+      else db.friendships = db.friendships.filter(f => f !== fr);
+      saveDb();
+      return send(res, 200, { ok: true });
+    }
+
+    if (p === '/api/friends' && req.method === 'GET') {
+      const unread = {};
+      for (const m of db.messages) if (m.to === me.id && !m.seenAt) unread[m.from] = (unread[m.from] || 0) + 1;
+      return send(res, 200, {
+        friends: friendsOf(me.id).map(id => ({ ...publicUser(db.users[id]), unread: unread[id] || 0 })),
+        incoming: db.friendships.filter(f => f.b === me.id && f.status === 'pending').map(f => publicUser(db.users[f.a])),
+        outgoing: db.friendships.filter(f => f.a === me.id && f.status === 'pending').map(f => publicUser(db.users[f.b])),
+      });
+    }
+
+    // --- messages ---
+    const thread = /^\/api\/messages\/(.+)$/.exec(p);
+    if (thread && req.method === 'GET') {
+      const otherId = decodeURIComponent(thread[1]).toUpperCase();
+      const fr = findFriendship(me.id, otherId);
+      if (!fr || fr.status !== 'accepted') return send(res, 403, { error: 'You are not friends yet.' });
+      let changed = false;
+      const msgs = db.messages.filter(m => (m.from === me.id && m.to === otherId) || (m.from === otherId && m.to === me.id));
+      for (const m of msgs) if (m.to === me.id && !m.seenAt) { m.seenAt = Date.now(); changed = true; }
+      if (changed) { saveSoon(); pushEvent(otherId, 'seen', { by: me.id }); }
+      return send(res, 200, { messages: msgs.slice(-200) });
+    }
+    if (p === '/api/messages' && req.method === 'POST') {
+      if (rateLimited(ip, 'msg', 120)) return send(res, 429, { error: 'Sending too fast.' });
+      const body = await readBody(req);
+      const toId = clean(body.toId, 20).toUpperCase();
+      const text = clean(body.text, 2000);
+      if (!text) return send(res, 400, { error: 'Empty message.' });
+      const fr = findFriendship(me.id, toId);
+      if (!fr || fr.status !== 'accepted') return send(res, 403, { error: 'You are not friends yet.' });
+      const msg = { id: crypto.randomUUID(), from: me.id, to: toId, text, createdAt: Date.now(), seenAt: null };
+      db.messages.push(msg); saveSoon();
+      pushEvent(toId, 'message', msg);
+      return send(res, 201, { message: msg });
+    }
+
+    // --- realtime events (SSE): presence, messages, requests, seen ---
+    if (p === '/api/events' && req.method === 'GET') {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
+      res.write('event: hello\ndata: {}\n\n');
+      if (!sseClients.has(me.id)) sseClients.set(me.id, new Set());
+      sseClients.get(me.id).add(res);
+      me.lastSeen = Date.now(); broadcastPresence(me);
+      const ping = setInterval(() => res.write(': ping\n\n'), 25000);
+      req.on('close', () => {
+        clearInterval(ping);
+        sseClients.get(me.id)?.delete(res);
+        me.lastSeen = Date.now(); saveSoon(); broadcastPresence(me);
+      });
+      return;
+    }
+
+    return send(res, 404, { error: 'Not found.' });
+  } catch (e) {
+    console.error(e);
+    if (!res.headersSent) send(res, 500, { error: 'Something went wrong.' });
+  }
+});
+
+if (require.main === module) server.listen(PORT, () => console.log(`SayHi running on http://localhost:${PORT}`));
+module.exports = { server, generateId, MAX_ID_CHANGES_PER_MONTH };
