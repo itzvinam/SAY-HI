@@ -16,18 +16,22 @@ async function call(method, p, token, body) {
     for (let i = 0; i < 50; i++) { try { await fetch(BASE); break; } catch { await new Promise(r => setTimeout(r, 100)); } }
 
     const a = await call('POST', '/api/instant', null, { name: 'Vinam', pin: '1234' });
-    check('instant ID for A', a.status === 201 && /^MOON-[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(a.data.user.id));
+    check('instant memorable word ID for A', a.status === 201 && /^[a-z]+-[a-z]+-\d{1,3}$/.test(a.data.user.id));
+    console.log('  example IDs:', a.data.user.id);
     const b = await call('POST', '/api/instant', null, { name: 'Friend', pin: '5678' });
-    check('instant ID for B, unique', b.status === 201 && b.data.user.id !== a.data.user.id);
+    check('instant ID for B, unique', b.status === 201 && /^[a-z]+-[a-z]+-\d{1,3}$/.test(b.data.user.id) && b.data.user.id !== a.data.user.id);
+    console.log('  example IDs:', b.data.user.id);
     const ids = new Set();
     for (let i = 0; i < 10; i++) ids.add((await call('POST', '/api/instant', null, { pin: '1111' })).data.user.id);
     check('10 more IDs all unique', ids.size === 10 && !ids.has(a.data.user.id));
 
     const login = await call('POST', '/api/login', null, { id: a.data.user.id, pin: '1234' });
     check('login with ID+PIN', login.status === 200 && !!login.data.token);
+    check('login ID is case-insensitive', (await call('POST', '/api/login', null, { id: a.data.user.id.toUpperCase(), pin: '1234' })).status === 200);
+    check('lookup ID is case-insensitive', (await call('GET', '/api/users/' + b.data.user.id.toUpperCase(), a.data.token)).status === 200);
     check('wrong PIN rejected', (await call('POST', '/api/login', null, { id: a.data.user.id, pin: '9999' })).status === 401);
 
-    check('friend request', (await call('POST', '/api/friends/request', a.data.token, { id: b.data.user.id })).status === 201);
+    check('friend request (typed in any case)', (await call('POST', '/api/friends/request', a.data.token, { id: b.data.user.id.toUpperCase() })).status === 201);
     const bFriends = await call('GET', '/api/friends', b.data.token);
     check('B sees incoming request', bFriends.data.incoming.length === 1);
     check('accept request', (await call('POST', '/api/friends/respond', b.data.token, { fromId: a.data.user.id, accept: true })).status === 200);

@@ -3,13 +3,15 @@
 **No number. No Gmail. Just your ID.**
 
 A chatting app where nobody needs a mobile number or email. Enter the app,
-instantly get your own unique ID (like `MOON-7K2P-9QX4`), share it, add friends
-by their ID, and talk.
+instantly get your own unique, memorable ID (like `silent-wolf-42` or
+`cosmic-moon-7`), share it, add friends by their ID, and talk. IDs are easy
+to say and type, and work in any case (`Silent-Wolf-42` finds the same person).
 
 ## Features
 
-- ⚡ **Instant ID** — one tap, no phone number, no Gmail. Optional name; choose a
-  secret PIN (or one is generated and shown once).
+- ⚡ **Instant memorable ID** — one tap, no phone number, no Gmail. You get a
+  word ID like `silent-wolf-42` (adjective + noun + number), not a random
+  string. Optional name; choose a secret PIN (or one is generated and shown once).
 - 🔒 **Truly unique IDs** — every ID ever issued is remembered forever and never
   reused, even after someone changes theirs. No two people can ever collide.
 - 🔁 **Change your ID** — up to **5 times per month**; the app shows how many

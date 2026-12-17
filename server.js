@@ -11,7 +11,28 @@ const PORT = process.env.PORT || 3000;
 const DB_PATH = process.env.DB_PATH || path.join(__dirname, 'data', 'db.json');
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const MAX_ID_CHANGES_PER_MONTH = 5;
-const ID_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // no I,L,O,0,1 (confusing)
+// Memorable word IDs like "silent-wolf-42" — easy to say, type and remember,
+// instead of random strings like MOON-AHH6-XM3M.
+const ID_ADJECTIVES = [
+  'silent', 'cosmic', 'gentle', 'brave', 'happy', 'lucky', 'velvet', 'golden',
+  'silver', 'midnight', 'sleepy', 'dreamy', 'mellow', 'sunny', 'misty', 'quiet',
+  'wild', 'calm', 'bright', 'swift', 'cozy', 'royal', 'magic', 'neon',
+  'amber', 'coral', 'jade', 'ivory', 'ruby', 'pearl', 'crimson', 'violet',
+  'azure', 'scarlet', 'emerald', 'saffron', 'honey', 'maple', 'willow', 'cedar',
+  'frosty', 'breezy', 'starry', 'lunar', 'solar', 'ocean', 'river', 'forest',
+  'desert', 'cloudy', 'rainy', 'snowy', 'windy', 'electric', 'opal', 'crystal',
+  'hidden', 'secret', 'little', 'mighty', 'tiny', 'grand', 'noble', 'rapid',
+];
+const ID_NOUNS = [
+  'wolf', 'moon', 'star', 'river', 'tiger', 'panda', 'falcon', 'otter',
+  'fox', 'bear', 'lion', 'eagle', 'whale', 'dolphin', 'rabbit', 'turtle',
+  'phoenix', 'dragon', 'comet', 'planet', 'nebula', 'galaxy', 'aurora', 'eclipse',
+  'harbor', 'island', 'meadow', 'valley', 'canyon', 'summit', 'lagoon', 'oasis',
+  'willow', 'lotus', 'jasmine', 'tulip', 'orchid', 'bamboo', 'maple', 'cedar',
+  'violin', 'guitar', 'piano', 'melody', 'rhythm', 'poem', 'story', 'letter',
+  'lantern', 'candle', 'mirror', 'compass', 'anchor', 'voyager', 'wanderer', 'dreamer',
+  'knight', 'wizard', 'pirate', 'hunter', 'keeper', 'seeker', 'rider', 'sailor',
+];
 
 // ---------- DB ----------
 let db = { users: {}, usedIds: [], friendships: [], messages: [], sessions: {} };
@@ -31,15 +52,31 @@ function saveSoon() { clearTimeout(saveTimer); saveTimer = setTimeout(saveDb, 10
 loadDb();
 
 // ---------- helpers ----------
-const usedIdSet = () => new Set(db.usedIds);
+const usedIdSet = () => new Set(db.usedIds.map(id => String(id).toLowerCase()));
+const pick = arr => arr[crypto.randomInt(arr.length)];
 function generateId() {
   const used = usedIdSet();
-  for (let attempt = 0; attempt < 1000; attempt++) {
-    const part = () => Array.from({ length: 4 }, () => ID_ALPHABET[crypto.randomInt(ID_ALPHABET.length)]).join('');
-    const id = `MOON-${part()}-${part()}`;
+  for (let attempt = 0; attempt < 10000; attempt++) {
+    // Short, friendly numbers first (silent-wolf-42); widen only if the
+    // friendly space ever gets crowded, so IDs stay unique forever.
+    const num = attempt < 2000 ? crypto.randomInt(2, 100) : crypto.randomInt(100, 1000);
+    const id = `${pick(ID_ADJECTIVES)}-${pick(ID_NOUNS)}-${num}`;
     if (!used.has(id) && !db.users[id]) return id; // uniqueness enforced; never reused (usedIds keeps every ID ever issued)
   }
   throw new Error('Could not generate unique ID');
+}
+// IDs are case-insensitive to type: "Silent-Wolf-42", "SILENT-WOLF-42" and
+// "silent-wolf-42" all find the same person. Old MOON-XXXX-XXXX IDs issued
+// before this change keep working too. Returns the canonical stored ID when
+// the user exists, otherwise the normalised input (for clean 404s).
+function canonicalId(raw) {
+  const input = String(raw ?? '').trim().slice(0, 40);
+  if (db.users[input]) return input;
+  const lower = input.toLowerCase();
+  if (db.users[lower]) return lower;
+  const upper = input.toUpperCase();
+  if (db.users[upper]) return upper;
+  return lower;
 }
 function hashPin(pin, salt = crypto.randomBytes(16).toString('hex')) {
   const hash = crypto.scryptSync(String(pin), salt, 64).toString('hex');
@@ -158,7 +195,7 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/login' && req.method === 'POST') {
       if (rateLimited(ip, 'auth', 20)) return send(res, 429, { error: 'Too many tries, wait a minute.' });
       const body = await readBody(req);
-      const user = db.users[clean(body.id, 20).toUpperCase()];
+      const user = db.users[canonicalId(body.id)];
       if (!user || !verifyPin(clean(body.pin, 8), user.pin)) return send(res, 401, { error: 'Wrong ID or PIN.' });
       user.lastSeen = Date.now(); saveSoon();
       return send(res, 200, { user: publicUser(user), token: createSession(user.id), idChangesLeft: idChangesLeft(user) });
@@ -200,7 +237,7 @@ const server = http.createServer(async (req, res) => {
     // --- lookup by ID ---
     const lookup = /^\/api\/users\/(.+)$/.exec(p);
     if (lookup && req.method === 'GET') {
-      const u = db.users[decodeURIComponent(lookup[1]).toUpperCase()];
+      const u = db.users[canonicalId(decodeURIComponent(lookup[1]))];
       if (!u) return send(res, 404, { error: 'No one with that ID.' });
       const fr = findFriendship(me.id, u.id);
       return send(res, 200, { user: publicUser(u), relation: !fr ? 'none' : fr.status === 'accepted' ? 'friends' : fr.a === me.id ? 'requested' : 'incoming' });
@@ -209,7 +246,7 @@ const server = http.createServer(async (req, res) => {
     // --- friend request ---
     if (p === '/api/friends/request' && req.method === 'POST') {
       const body = await readBody(req);
-      const targetId = clean(body.id, 20).toUpperCase();
+      const targetId = canonicalId(body.id);
       if (targetId === me.id) return send(res, 400, { error: "That's your own ID 🙂" });
       if (!db.users[targetId]) return send(res, 404, { error: 'No one with that ID.' });
       const existing = findFriendship(me.id, targetId);
@@ -222,7 +259,7 @@ const server = http.createServer(async (req, res) => {
 
     if (p === '/api/friends/respond' && req.method === 'POST') {
       const body = await readBody(req);
-      const fromId = clean(body.fromId, 20).toUpperCase();
+      const fromId = canonicalId(body.fromId);
       const fr = db.friendships.find(f => f.a === fromId && f.b === me.id && f.status === 'pending');
       if (!fr) return send(res, 404, { error: 'No pending request from that ID.' });
       if (body.accept) { fr.status = 'accepted'; pushEvent(fromId, 'friend-accepted', { from: publicUser(me) }); }
@@ -244,7 +281,7 @@ const server = http.createServer(async (req, res) => {
     // --- messages ---
     const thread = /^\/api\/messages\/(.+)$/.exec(p);
     if (thread && req.method === 'GET') {
-      const otherId = decodeURIComponent(thread[1]).toUpperCase();
+      const otherId = canonicalId(decodeURIComponent(thread[1]));
       const fr = findFriendship(me.id, otherId);
       if (!fr || fr.status !== 'accepted') return send(res, 403, { error: 'You are not friends yet.' });
       let changed = false;
@@ -256,7 +293,7 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/messages' && req.method === 'POST') {
       if (rateLimited(ip, 'msg', 120)) return send(res, 429, { error: 'Sending too fast.' });
       const body = await readBody(req);
-      const toId = clean(body.toId, 20).toUpperCase();
+      const toId = canonicalId(body.toId);
       const text = clean(body.text, 2000);
       if (!text) return send(res, 400, { error: 'Empty message.' });
       const fr = findFriendship(me.id, toId);
@@ -291,4 +328,4 @@ const server = http.createServer(async (req, res) => {
 });
 
 if (require.main === module) server.listen(PORT, () => console.log(`SayHi running on http://localhost:${PORT}`));
-module.exports = { server, generateId, MAX_ID_CHANGES_PER_MONTH };
+module.exports = { server, generateId, canonicalId, MAX_ID_CHANGES_PER_MONTH };
