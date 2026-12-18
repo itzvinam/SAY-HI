@@ -43,6 +43,24 @@ async function call(method, p, token, body) {
     const threadA = await call('GET', '/api/messages/' + b.data.user.id, a.data.token);
     check('seen tick set after B opened', !!threadA.data.messages[0].seenAt);
 
+    // mood status: set, visible to friend, invalid rejected, clear
+    const mood = await call('PATCH', '/api/me', a.data.token, { mood: { key: 'overthinking', text: '2am thoughts' } });
+    check('set mood status', mood.status === 200 && mood.data.user.mood.emoji === '🌙' && mood.data.user.mood.text === '2am thoughts');
+    const bFriends2 = await call('GET', '/api/friends', b.data.token);
+    check('friend sees mood beside ID', bFriends2.data.friends[0].mood?.key === 'overthinking');
+    check('invalid mood rejected', (await call('PATCH', '/api/me', a.data.token, { mood: { key: 'nope' } })).status === 400);
+    check('clear mood', (await call('PATCH', '/api/me', a.data.token, { mood: null })).data.user.mood === null);
+
+    // voice note: send, fetch with audio, bad format/duration rejected
+    const fakeAudio = Buffer.alloc(4000, 7).toString('base64');
+    const voice = await call('POST', '/api/messages', a.data.token, { toId: b.data.user.id, type: 'voice', audio: { mime: 'audio/webm;codecs=opus', data: fakeAudio, duration: 5 } });
+    check('send voice note', voice.status === 201 && voice.data.message.type === 'voice');
+    const thread2 = await call('GET', '/api/messages/' + a.data.user.id, b.data.token);
+    const vmsg = thread2.data.messages.find(m => m.type === 'voice');
+    check('B fetches voice note audio', !!vmsg && vmsg.audio.data === fakeAudio && vmsg.audio.duration === 5);
+    check('bad audio format rejected', (await call('POST', '/api/messages', a.data.token, { toId: b.data.user.id, type: 'voice', audio: { mime: 'text/html', data: fakeAudio, duration: 5 } })).status === 400);
+    check('over-60s voice rejected', (await call('POST', '/api/messages', a.data.token, { toId: b.data.user.id, type: 'voice', audio: { mime: 'audio/webm', data: fakeAudio, duration: 61 } })).status === 400);
+
     // change ID limit: 5 ok, 6th blocked; old IDs never reused
     let lastId = a.data.user.id; const retired = [lastId];
     for (let i = 0; i < 5; i++) {

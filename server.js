@@ -11,6 +11,23 @@ const PORT = process.env.PORT || 3000;
 const DB_PATH = process.env.DB_PATH || path.join(__dirname, 'data', 'db.json');
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const MAX_ID_CHANGES_PER_MONTH = 5;
+// Mood status presets: shown beside your ID to friends. Optional short text too.
+const MOODS = [
+  { key: 'happy', emoji: '😊', label: 'Happy' },
+  { key: 'chill', emoji: '😌', label: 'Chill' },
+  { key: 'romantic', emoji: '🥰', label: 'Romantic' },
+  { key: 'overthinking', emoji: '🌙', label: 'Overthinking' },
+  { key: 'sad', emoji: '🥺', label: 'Sad' },
+  { key: 'tired', emoji: '😴', label: 'Tired' },
+  { key: 'focused', emoji: '🎯', label: 'Focused' },
+  { key: 'angry', emoji: '😤', label: 'Angry' },
+  { key: 'hopeful', emoji: '🌱', label: 'Hopeful' },
+  { key: 'busy', emoji: '⏳', label: 'Busy' },
+];
+// Voice notes: max 60 seconds, max ~1.2 MB decoded audio (opus voice is ~250 KB/min).
+const MAX_VOICE_SECONDS = 60;
+const MAX_VOICE_BYTES = 1_200_000;
+const VOICE_MIME = /^audio\/(webm|ogg|mp4|mpeg|wav|x-m4a|aac)(;.*)?$/;
 // Memorable word IDs like "silent-wolf-42" — easy to say, type and remember,
 // instead of random strings like MOON-AHH6-XM3M.
 const ID_ADJECTIVES = [
@@ -106,7 +123,7 @@ function idChangesLeft(user) {
   return Math.max(0, MAX_ID_CHANGES_PER_MONTH - used);
 }
 const clean = (s, max) => String(s ?? '').trim().slice(0, max);
-const publicUser = u => u && ({ id: u.id, name: u.name, avatar: u.avatar, online: isOnline(u.id), lastSeen: u.lastSeen });
+const publicUser = u => u && ({ id: u.id, name: u.name, avatar: u.avatar, mood: u.mood || null, online: isOnline(u.id), lastSeen: u.lastSeen });
 
 // presence via SSE connections
 const sseClients = new Map(); // userId -> Set<res>
@@ -144,10 +161,10 @@ function send(res, code, obj) {
   res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
   res.end(body);
 }
-function readBody(req) {
+function readBody(req, maxBytes = 20000) {
   return new Promise((resolve, reject) => {
     let data = '';
-    req.on('data', c => { data += c; if (data.length > 20000) req.destroy(); });
+    req.on('data', c => { data += c; if (data.length > maxBytes) req.destroy(); });
     req.on('end', () => { try { resolve(data ? JSON.parse(data) : {}); } catch { reject(new Error('bad json')); } });
     req.on('error', reject);
   });
@@ -183,7 +200,7 @@ const server = http.createServer(async (req, res) => {
       const user = {
         id, name: clean(body.name, 30) || 'SayHi friend',
         avatar: clean(body.avatar, 8) || '🌙',
-        pin: hashPin(pin), createdAt: Date.now(), lastSeen: Date.now(), idChanges: {},
+        pin: hashPin(pin), mood: null, createdAt: Date.now(), lastSeen: Date.now(), idChanges: {},
       };
       db.users[id] = user;
       db.usedIds.push(id); // never reused, even after change/delete
@@ -211,6 +228,15 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       if (body.name !== undefined) me.name = clean(body.name, 30) || me.name;
       if (body.avatar !== undefined) me.avatar = clean(body.avatar, 8) || me.avatar;
+      if (body.mood !== undefined) {
+        if (body.mood === null) me.mood = null;
+        else {
+          const preset = MOODS.find(m => m.key === clean(body.mood?.key, 20));
+          if (!preset) return send(res, 400, { error: 'Pick a mood from the list.' });
+          me.mood = { ...preset, text: clean(body.mood.text, 60), updatedAt: Date.now() };
+        }
+        for (const f of friendsOf(me.id)) pushEvent(f, 'mood', { id: me.id, mood: me.mood });
+      }
       saveSoon();
       return send(res, 200, { user: publicUser(me), idChangesLeft: idChangesLeft(me) });
     }
@@ -292,16 +318,31 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/api/messages' && req.method === 'POST') {
       if (rateLimited(ip, 'msg', 120)) return send(res, 429, { error: 'Sending too fast.' });
-      const body = await readBody(req);
+      // Voice notes arrive as base64, so this route allows a bigger body.
+      const body = await readBody(req, MAX_VOICE_BYTES * 1.4 + 20000);
       const toId = canonicalId(body.toId);
-      const text = clean(body.text, 2000);
-      if (!text) return send(res, 400, { error: 'Empty message.' });
       const fr = findFriendship(me.id, toId);
       if (!fr || fr.status !== 'accepted') return send(res, 403, { error: 'You are not friends yet.' });
-      const msg = { id: crypto.randomUUID(), from: me.id, to: toId, text, createdAt: Date.now(), seenAt: null };
+      let msg;
+      if (body.type === 'voice') {
+        const mime = clean(body.audio?.mime, 60);
+        const data = typeof body.audio?.data === 'string' ? body.audio.data : '';
+        const duration = Math.round(Number(body.audio?.duration) || 0);
+        if (!VOICE_MIME.test(mime)) return send(res, 400, { error: 'That audio format is not supported.' });
+        if (!/^[A-Za-z0-9+/=]+$/.test(data) || data.length < 100) return send(res, 400, { error: 'Voice note was empty.' });
+        if (data.length * 0.75 > MAX_VOICE_BYTES) return send(res, 413, { error: 'Voice note too big (max 60 seconds).' });
+        if (duration < 1 || duration > MAX_VOICE_SECONDS) return send(res, 400, { error: `Voice notes can be 1-${MAX_VOICE_SECONDS} seconds.` });
+        msg = { id: crypto.randomUUID(), from: me.id, to: toId, type: 'voice', text: '', audio: { mime, data, duration }, createdAt: Date.now(), seenAt: null };
+      } else {
+        const text = clean(body.text, 2000);
+        if (!text) return send(res, 400, { error: 'Empty message.' });
+        msg = { id: crypto.randomUUID(), from: me.id, to: toId, type: 'text', text, createdAt: Date.now(), seenAt: null };
+      }
       db.messages.push(msg); saveSoon();
-      pushEvent(toId, 'message', msg);
-      return send(res, 201, { message: msg });
+      // Don't push the audio blob over SSE; the client refetches the thread.
+      const { audio, ...light } = msg;
+      pushEvent(toId, 'message', audio ? { ...light, audio: { mime: audio.mime, duration: audio.duration } } : msg);
+      return send(res, 201, { message: light });
     }
 
     // --- realtime events (SSE): presence, messages, requests, seen ---
@@ -328,4 +369,4 @@ const server = http.createServer(async (req, res) => {
 });
 
 if (require.main === module) server.listen(PORT, () => console.log(`SayHi running on http://localhost:${PORT}`));
-module.exports = { server, generateId, canonicalId, MAX_ID_CHANGES_PER_MONTH };
+module.exports = { server, generateId, canonicalId, MAX_ID_CHANGES_PER_MONTH, MOODS, MAX_VOICE_SECONDS, MAX_VOICE_BYTES };

@@ -25,3 +25,12 @@ header{display:flex;align-items:center;gap:10px;padding:6px 0 14px}
 .bubble.them{align-self:flex-start;background:#2c2760;border-bottom-left-radius:6px}
 .tick{font-size:11px;opacity:.85;text-align:right}
 #sendForm{display:flex;gap:8px;position:sticky;bottom:12px}
+.moodline{color:#ffd9a0;font-size:14px;min-height:18px}
+.moodcard{margin-top:10px}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.chip{padding:7px 11px;border-radius:999px;font-size:13px}
+.chip.on{background:linear-gradient(135deg,#ff9a8b,#ff6a88);border:none;font-weight:700}
+.bubble audio{width:220px;max-width:100%;margin-top:6px;display:block}
+#voicePreview{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px}
+#voicePreview audio{flex:1;min-width:160px}
+#micBtn{min-width:52px}

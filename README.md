@@ -20,6 +20,13 @@ to say and type, and work in any case (`Silent-Wolf-42` finds the same person).
 - 💌 **Friend requests** — add by ID, accept/decline.
 - 💬 **1:1 chat** — realtime delivery (Server-Sent Events), online status,
   unread badges, ✓ sent / ✓✓ seen ticks.
+- 🎙️ **Voice notes** — record in chat (mic permission, friendly fallback if
+  denied), preview before sending, play in the bubble. Max **60 seconds /
+  ~1.2 MB**; stored as base64 audio in the JSON DB (fine for the prototype;
+  move to object storage for a real launch).
+- 🌙 **Mood status** — pick a preset mood (😊 Happy, 🌙 Overthinking,
+  🥰 Romantic…) plus an optional short line; shown beside your ID to friends,
+  editable/clearable anytime, updates live.
 - 🔑 **Log back in** with just your ID + PIN.
 - 🛡️ PINs hashed with scrypt, session tokens stored hashed, basic rate limiting,
   messages rendered safely (no HTML injection).

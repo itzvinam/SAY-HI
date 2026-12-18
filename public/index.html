@@ -30,8 +30,19 @@
       <div class="grow">
         <div id="myName"></div>
         <div class="idrow"><code id="myId"></code><button id="copyId" class="small">Copy</button></div>
+        <div class="moodline" id="myMood"></div>
         <div class="hint" id="changesLeft"></div>
       </div>
+    </div>
+    <div class="card moodcard">
+      <div class="hint">Your mood (friends see it beside your ID)</div>
+      <div id="moodChips" class="chips"></div>
+      <div class="row">
+        <input id="moodText" class="grow" placeholder="Add a little line… (optional)" maxlength="60" autocomplete="off">
+        <button id="saveMood" class="primary small">Set</button>
+        <button id="clearMood" class="small">Clear</button>
+      </div>
+      <p id="moodMsg" class="hint"></p>
     </div>
     <div class="row">
       <button id="editProfile" class="small">Edit name</button>
@@ -57,7 +68,15 @@
       <div class="grow"><strong id="chatName"></strong><div class="hint" id="chatStatus"></div></div>
     </header>
     <div id="messages"></div>
+    <div id="voicePreview" class="card" hidden>
+      <span id="voiceLabel">🎙️ Voice note</span>
+      <audio id="voiceAudio" controls></audio>
+      <button id="voiceSend" class="primary small">Send</button>
+      <button id="voiceCancel" class="small">Delete</button>
+    </div>
+    <p id="chatMsg" class="hint"></p>
     <form id="sendForm">
+      <button id="micBtn" class="small" type="button" title="Record a voice note">🎙️</button>
       <input id="msgText" class="grow" placeholder="Say hi…" maxlength="2000" autocomplete="off">
       <button class="primary small" type="submit">Send</button>
     </form>
