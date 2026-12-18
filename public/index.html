@@ -1,22 +1,26 @@
 <!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SayHi — No number. No Gmail. Just your ID.</title>
+<title>SayHi — No number. No Gmail. Just your username.</title>
 <link rel="stylesheet" href="style.css">
 </head><body>
 <main id="app">
   <section id="welcome">
     <div class="moon">🌙</div>
     <h1>SayHi</h1>
-    <p class="tagline">No number. No Gmail. Just your ID.</p>
-    <p class="sub">Enter and instantly get your own unique ID.<br>Share it, add friends by theirs, and talk.</p>
-    <input id="name" placeholder="Your name (optional)" maxlength="30" autocomplete="off">
+    <p class="tagline">No number. No Gmail. Just your username.</p>
+    <p class="sub">Pick your own username and a secret PIN.<br>Your username is yours alone — if it's taken, nobody else can have it.</p>
+    <input id="username" placeholder="Choose a username (e.g. vinam)" maxlength="20" autocomplete="off" autocapitalize="none">
+    <p id="usernameMsg" class="avail"></p>
+    <div id="usernameSuggestions" class="suggestions"></div>
+    <input id="name" placeholder="Display name (optional — defaults to username)" maxlength="30" autocomplete="off">
     <input id="pin" placeholder="Choose a secret PIN (4–8 digits)" inputmode="numeric" maxlength="8" autocomplete="off">
-    <button id="instant" class="primary">Get my ID ✨</button>
-    <div class="divider">already have an ID?</div>
-    <input id="loginId" placeholder="Your ID (silent-wolf-42)" autocomplete="off">
+    <button id="signup" class="primary" disabled>Create my account ✨</button>
+    <div class="divider">already have an account?</div>
+    <input id="loginUsername" placeholder="Your username" autocomplete="off" autocapitalize="none">
     <input id="loginPin" placeholder="Your PIN" inputmode="numeric" maxlength="8" autocomplete="off">
     <button id="login">Log in</button>
+    <p class="hint">Old SayHi ID (like witty-unicorn-34)? That's your username now — log in with it and your PIN.</p>
     <p id="welcomeError" class="error"></p>
   </section>
 
@@ -29,13 +33,13 @@
       <div class="avatar" id="myAvatar">🌙</div>
       <div class="grow">
         <div id="myName"></div>
-        <div class="idrow"><code id="myId"></code><button id="copyId" class="small">Copy</button></div>
+        <div class="idrow"><code id="myUsername"></code><button id="copyUsername" class="small">Copy</button></div>
         <div class="moodline" id="myMood"></div>
         <div class="hint" id="changesLeft"></div>
       </div>
     </div>
     <div class="card moodcard">
-      <div class="hint">Your mood (friends see it beside your ID)</div>
+      <div class="hint">Your mood (friends see it beside your username)</div>
       <div id="moodChips" class="chips"></div>
       <div class="row">
         <input id="moodText" class="grow" placeholder="Add a little line… (optional)" maxlength="60" autocomplete="off">
@@ -45,13 +49,23 @@
       <p id="moodMsg" class="hint"></p>
     </div>
     <div class="row">
-      <button id="editProfile" class="small">Edit name</button>
-      <button id="changeId" class="small">Change my ID</button>
+      <button id="editProfile" class="small">Edit display name</button>
+      <button id="toggleChangeUsername" class="small">Change username</button>
+    </div>
+    <div id="changeUsernameCard" class="card" hidden>
+      <div class="hint">Pick a new username. You can change it up to 5 times a month.
+        Your old username is retired forever — nobody (not even you) can take it again,
+        so nobody can pretend to be the old you. Friends and chats follow you.</div>
+      <input id="newUsername" placeholder="New username" maxlength="20" autocomplete="off" autocapitalize="none">
+      <p id="newUsernameMsg" class="avail"></p>
+      <div id="newUsernameSuggestions" class="suggestions"></div>
+      <button id="changeUsername" class="primary small" disabled>Change my username</button>
+      <p id="changeUsernameMsg" class="hint"></p>
     </div>
 
     <h2>Add a friend</h2>
     <div class="row">
-      <input id="friendId" class="grow" placeholder="Friend's ID (silent-wolf-42)" autocomplete="off">
+      <input id="friendUsername" class="grow" placeholder="Friend's username (@vinam)" autocomplete="off" autocapitalize="none">
       <button id="addFriend" class="primary small">Add</button>
     </div>
     <p id="addMsg" class="hint"></p>
@@ -59,7 +73,7 @@
     <div id="requestsWrap" hidden><h2>Requests</h2><ul id="requests" class="list"></ul></div>
     <h2>Chats</h2>
     <ul id="friends" class="list"></ul>
-    <p id="noFriends" class="hint">No chats yet. Share your ID with a friend, or add theirs above 💬</p>
+    <p id="noFriends" class="hint">No chats yet. Share your username with a friend, or add theirs above 💬</p>
   </section>
 
   <section id="chat" hidden>

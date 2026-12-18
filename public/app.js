@@ -27,17 +27,54 @@ function show(section) {
 }
 function setSession(data) {
   token = data.token; localStorage.setItem('sayhi_token', token);
-  me = data.user; renderMe(data.idChangesLeft); show('home'); refreshFriends(); connectEvents();
+  me = data.user; renderMe(data.usernameChangesLeft); show('home'); refreshFriends(); connectEvents();
+}
+const myUsername = () => me.username || me.id;
+
+// --- live username availability: debounced check as you type ---
+// Wires an input + message + suggestions row + submit button together.
+// The button stays disabled until the server says the name is available.
+function wireAvailability(inputId, msgId, suggId, buttonId) {
+  const input = $(inputId), msg = $(msgId), sugg = $(suggId), btn = $(buttonId);
+  let timer = null, seq = 0;
+  const check = async () => {
+    const value = input.value.trim();
+    const mySeq = ++seq;
+    if (!value) { msg.textContent = ''; msg.className = 'avail'; sugg.replaceChildren(); btn.disabled = true; return; }
+    msg.textContent = 'Checking…'; msg.className = 'avail'; btn.disabled = true;
+    try {
+      const d = await api('/api/username/available?username=' + encodeURIComponent(value));
+      if (mySeq !== seq) return; // a newer keystroke already asked again
+      if (d.available) {
+        msg.textContent = `✓ @${d.username} is available — it's yours if you take it!`;
+        msg.className = 'avail ok'; sugg.replaceChildren(); btn.disabled = false;
+      } else {
+        msg.textContent = '✗ ' + (d.error || 'That username is not available.');
+        msg.className = 'avail bad'; btn.disabled = true;
+        sugg.replaceChildren(...(d.suggestions || []).map(name => {
+          const b = document.createElement('button');
+          b.type = 'button'; b.className = 'chip'; b.textContent = '@' + name;
+          b.onclick = () => { input.value = name; check(); };
+          return b;
+        }));
+      }
+    } catch (e) {
+      if (mySeq !== seq) return;
+      msg.textContent = e.message; msg.className = 'avail bad'; btn.disabled = true;
+    }
+  };
+  input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(check, 300); });
+  return check;
 }
 function renderMe(left) {
   $('myAvatar').textContent = me.avatar || '🌙';
   $('myName').textContent = me.name;
-  $('myId').textContent = me.id;
+  $('myUsername').textContent = '@' + myUsername();
   $('myMood').textContent = moodLine(me);
   selectedMood = me.mood?.key || null;
   $('moodText').value = me.mood?.text || '';
   renderMoodChips();
-  if (left !== undefined) $('changesLeft').textContent = `ID changes left this month: ${left} / 5`;
+  if (left !== undefined) $('changesLeft').textContent = `Username changes left this month: ${left} / 5`;
 }
 function renderMoodChips() {
   $('moodChips').replaceChildren(...MOODS.map(m => {
@@ -52,46 +89,53 @@ $('saveMood').onclick = async () => {
   if (!selectedMood) { $('moodMsg').textContent = 'Pick a mood first 🙂'; return; }
   try {
     const d = await api('/api/me', { method: 'PATCH', body: { mood: { key: selectedMood, text: $('moodText').value } } });
-    me = d.user; renderMe(d.idChangesLeft); $('moodMsg').textContent = 'Mood set ✨ friends can see it.';
+    me = d.user; renderMe(d.usernameChangesLeft); $('moodMsg').textContent = 'Mood set ✨ friends can see it.';
   } catch (e) { $('moodMsg').textContent = e.message; }
 };
 $('clearMood').onclick = async () => {
   const d = await api('/api/me', { method: 'PATCH', body: { mood: null } });
-  me = d.user; renderMe(d.idChangesLeft); $('moodMsg').textContent = 'Mood cleared.';
+  me = d.user; renderMe(d.usernameChangesLeft); $('moodMsg').textContent = 'Mood cleared.';
 };
 
-$('instant').onclick = async () => {
+wireAvailability('username', 'usernameMsg', 'usernameSuggestions', 'signup');
+wireAvailability('newUsername', 'newUsernameMsg', 'newUsernameSuggestions', 'changeUsername');
+$('signup').onclick = async () => {
   try {
-    const data = await api('/api/instant', { method: 'POST', body: { name: $('name').value, pin: $('pin').value } });
-    if (data.generatedPin) alert(`Your ID is ${data.user.id}\nYour PIN is ${data.generatedPin} — save it to log back in!`);
-    else alert(`Welcome to SayHi! Your unique ID is ${data.user.id}\nShare it so friends can add you.`);
+    const data = await api('/api/signup', { method: 'POST', body: { username: $('username').value, name: $('name').value, pin: $('pin').value } });
+    alert(`Welcome to SayHi, @${data.user.username}!\nShare your username so friends can add you. Remember your PIN to log back in.`);
     setSession(data);
   } catch (e) { $('welcomeError').textContent = e.message; }
 };
 $('login').onclick = async () => {
-  try { setSession(await api('/api/login', { method: 'POST', body: { id: $('loginId').value, pin: $('loginPin').value } })); }
+  try { setSession(await api('/api/login', { method: 'POST', body: { username: $('loginUsername').value, pin: $('loginPin').value } })); }
   catch (e) { $('welcomeError').textContent = e.message; }
 };
 $('logout').onclick = () => { localStorage.removeItem('sayhi_token'); token = null; events?.close(); show('welcome'); };
-$('copyId').onclick = () => navigator.clipboard?.writeText(me.id).then(() => $('copyId').textContent = 'Copied!');
+$('copyUsername').onclick = () => navigator.clipboard?.writeText('@' + myUsername()).then(() => $('copyUsername').textContent = 'Copied!');
 $('editProfile').onclick = async () => {
-  const name = prompt('Your name:', me.name); if (!name) return;
+  // Display name is separate from your unique username and can change anytime.
+  const name = prompt('Your display name (your @username stays the same):', me.name); if (!name) return;
   const avatar = prompt('Pick an emoji avatar:', me.avatar) || me.avatar;
   const d = await api('/api/me', { method: 'PATCH', body: { name, avatar } });
-  me = d.user; renderMe(d.idChangesLeft);
+  me = d.user; renderMe(d.usernameChangesLeft);
 };
-$('changeId').onclick = async () => {
-  if (!confirm('Change your ID? Your old ID will never work again, and this uses 1 of your 5 monthly changes.')) return;
+$('toggleChangeUsername').onclick = () => { $('changeUsernameCard').hidden = !$('changeUsernameCard').hidden; };
+$('changeUsername').onclick = async () => {
+  const wanted = $('newUsername').value.trim();
+  if (!confirm(`Change your username to @${wanted.replace(/^@/, '').toLowerCase()}?\nYour old username @${myUsername()} will be retired forever — nobody can take it again. This uses 1 of your 5 monthly changes.`)) return;
   try {
-    const d = await api('/api/me/change-id', { method: 'POST' });
-    me = d.user; renderMe(d.idChangesLeft);
-    alert(`Your new ID is ${me.id}`);
-  } catch (e) { alert(e.message); }
+    const d = await api('/api/me/change-username', { method: 'POST', body: { username: wanted } });
+    me = d.user; renderMe(d.usernameChangesLeft);
+    $('changeUsernameCard').hidden = true; $('newUsername').value = '';
+    $('newUsernameMsg').textContent = ''; $('changeUsername').disabled = true;
+    alert(`Your new username is @${myUsername()}`);
+    refreshFriends();
+  } catch (e) { $('changeUsernameMsg').textContent = e.message; }
 };
 $('addFriend').onclick = async () => {
   try {
-    await api('/api/friends/request', { method: 'POST', body: { id: $('friendId').value } });
-    $('addMsg').textContent = 'Request sent 💌'; $('friendId').value = ''; refreshFriends();
+    await api('/api/friends/request', { method: 'POST', body: { username: $('friendUsername').value } });
+    $('addMsg').textContent = 'Request sent 💌'; $('friendUsername').value = ''; refreshFriends();
   } catch (e) { $('addMsg').textContent = e.message; }
 };
 
@@ -103,11 +147,11 @@ async function refreshFriends() {
     const li = document.createElement('li');
     li.innerHTML = `<span class="avatar"></span><span class="grow"><b></b><br><span class="hint"></span></span>`;
     li.querySelector('.avatar').textContent = u.avatar; li.querySelector('b').textContent = u.name;
-    li.querySelector('.hint').textContent = u.id + (moodLine(u) ? ' · ' + moodLine(u) : '');
+    li.querySelector('.hint').textContent = '@' + (u.username || u.id) + (moodLine(u) ? ' · ' + moodLine(u) : '');
     const yes = document.createElement('button'); yes.className = 'small'; yes.textContent = 'Accept';
     const no = document.createElement('button'); no.className = 'small'; no.textContent = 'Decline';
-    yes.onclick = async () => { await api('/api/friends/respond', { method: 'POST', body: { fromId: u.id, accept: true } }); refreshFriends(); };
-    no.onclick = async () => { await api('/api/friends/respond', { method: 'POST', body: { fromId: u.id, accept: false } }); refreshFriends(); };
+    yes.onclick = async () => { await api('/api/friends/respond', { method: 'POST', body: { fromUsername: u.username || u.id, accept: true } }); refreshFriends(); };
+    no.onclick = async () => { await api('/api/friends/respond', { method: 'POST', body: { fromUsername: u.username || u.id, accept: false } }); refreshFriends(); };
     li.append(yes, no); return li;
   }));
   $('noFriends').hidden = !!d.friends.length;
@@ -116,7 +160,7 @@ async function refreshFriends() {
     li.innerHTML = `<span class="avatar"></span><span class="grow"><b></b> <span class="dot"></span><br><span class="hint"></span></span>`;
     li.querySelector('.avatar').textContent = u.avatar; li.querySelector('b').textContent = u.name;
     li.querySelector('.dot').classList.toggle('on', !!u.online);
-    li.querySelector('.hint').textContent = (u.online ? 'online' : u.id) + (moodLine(u) ? ' · ' + moodLine(u) : '');
+    li.querySelector('.hint').textContent = (u.online ? 'online · @' + (u.username || u.id) : '@' + (u.username || u.id)) + (moodLine(u) ? ' · ' + moodLine(u) : '');
     if (u.unread) { const b = document.createElement('span'); b.className = 'badge'; b.textContent = u.unread; li.append(b); }
     li.onclick = () => openChat(u);
     return li;
@@ -155,7 +199,7 @@ $('sendForm').onsubmit = async e => {
   e.preventDefault();
   const text = $('msgText').value.trim(); if (!text) return;
   $('msgText').value = '';
-  await api('/api/messages', { method: 'POST', body: { toId: currentChat.id, text } });
+  await api('/api/messages', { method: 'POST', body: { toUsername: currentChat.username || currentChat.id, text } });
   loadMessages();
 };
 
@@ -199,7 +243,7 @@ $('voiceSend').onclick = async () => {
   const buf = new Uint8Array(await pendingVoice.blob.arrayBuffer());
   let bin = ''; for (let i = 0; i < buf.length; i += 8192) bin += String.fromCharCode(...buf.subarray(i, i + 8192));
   try {
-    await api('/api/messages', { method: 'POST', body: { toId: currentChat.id, type: 'voice', audio: { mime: pendingVoice.mime, data: btoa(bin), duration: pendingVoice.duration } } });
+    await api('/api/messages', { method: 'POST', body: { toUsername: currentChat.username || currentChat.id, type: 'voice', audio: { mime: pendingVoice.mime, data: btoa(bin), duration: pendingVoice.duration } } });
     pendingVoice = null; $('voicePreview').hidden = true; loadMessages();
   } catch (e) { $('chatMsg').textContent = e.message; }
 };
@@ -216,6 +260,7 @@ function connectEvents() {
   events.addEventListener('friend-accepted', refreshFriends);
   events.addEventListener('presence', refreshFriends);
   events.addEventListener('mood', refreshFriends);
+  events.addEventListener('friend-username-changed', refreshFriends);
   events.addEventListener('friend-id-changed', refreshFriends);
 }
 
@@ -223,6 +268,6 @@ function connectEvents() {
   if (!token) return show('welcome');
   try {
     const d = await api('/api/me');
-    me = d.user; renderMe(d.idChangesLeft); show('home'); refreshFriends(); connectEvents();
+    me = d.user; renderMe(d.usernameChangesLeft); show('home'); refreshFriends(); connectEvents();
   } catch { localStorage.removeItem('sayhi_token'); show('welcome'); }
 })();

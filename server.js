@@ -1,7 +1,12 @@
 'use strict';
-/* SayHi — No number. No Gmail. Just your ID.
+/* SayHi — No number. No Gmail. Just your username.
    Zero-dependency Node.js app: HTTP API + Server-Sent Events + JSON file DB.
-   Deploy anywhere Node runs (Render free tier etc.). See README for persistence warning. */
+   Deploy anywhere Node runs (Render free tier etc.). See README for persistence warning.
+   Identity model: you choose your own unique username + PIN. Internally the
+   username is still stored as user.id (and friendships/messages reference it),
+   so legacy word-ID accounts (e.g. witty-unicorn-34) migrate in place: their
+   old ID simply becomes their username, same PIN, friends/chats intact.
+   Every username ever used is reserved forever and never reused by anyone. */
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -10,8 +15,19 @@ const crypto = require('crypto');
 const PORT = process.env.PORT || 3000;
 const DB_PATH = process.env.DB_PATH || path.join(__dirname, 'data', 'db.json');
 const PUBLIC_DIR = path.join(__dirname, 'public');
-const MAX_ID_CHANGES_PER_MONTH = 5;
-// Mood status presets: shown beside your ID to friends. Optional short text too.
+const MAX_USERNAME_CHANGES_PER_MONTH = 5;
+const MAX_ID_CHANGES_PER_MONTH = MAX_USERNAME_CHANGES_PER_MONTH; // legacy alias
+// Username rules: 3-20 chars, lowercase letters/numbers/underscore/dot/hyphen,
+// must start with a letter or number. Input is normalised to lowercase and a
+// leading "@" is accepted (people type @name). Reserved words can never be taken.
+const USERNAME_RE = /^[a-z0-9][a-z0-9_.-]{2,19}$/;
+const RESERVED_USERNAMES = new Set([
+  'admin', 'administrator', 'sayhi', 'sayhiapp', 'support', 'help', 'official',
+  'root', 'system', 'moderator', 'mod', 'staff', 'team', 'api', 'login',
+  'signup', 'register', 'me', 'users', 'user', 'friends', 'messages', 'events',
+  'instant', 'null', 'undefined', 'everyone', 'all', 'anonymous', 'deleted',
+]);
+// Mood status presets: shown beside your username to friends. Optional short text too.
 const MOODS = [
   { key: 'happy', emoji: '😊', label: 'Happy' },
   { key: 'chill', emoji: '😌', label: 'Chill' },
@@ -28,36 +44,12 @@ const MOODS = [
 const MAX_VOICE_SECONDS = 60;
 const MAX_VOICE_BYTES = 1_200_000;
 const VOICE_MIME = /^audio\/(webm|ogg|mp4|mpeg|wav|x-m4a|aac)(;.*)?$/;
-// Memorable word IDs like "silent-wolf-42" — easy to say, type and remember,
-// instead of random strings like MOON-AHH6-XM3M.
-const ID_ADJECTIVES = [
-  'silent', 'cosmic', 'gentle', 'brave', 'happy', 'lucky', 'velvet', 'golden',
-  'silver', 'midnight', 'sleepy', 'dreamy', 'mellow', 'sunny', 'misty', 'quiet',
-  'wild', 'calm', 'bright', 'swift', 'cozy', 'royal', 'magic', 'neon',
-  'amber', 'coral', 'jade', 'ivory', 'ruby', 'pearl', 'crimson', 'violet',
-  'azure', 'scarlet', 'emerald', 'saffron', 'honey', 'maple', 'willow', 'cedar',
-  'frosty', 'breezy', 'starry', 'lunar', 'solar', 'ocean', 'river', 'forest',
-  'desert', 'cloudy', 'rainy', 'snowy', 'windy', 'electric', 'opal', 'crystal',
-  'hidden', 'secret', 'little', 'mighty', 'tiny', 'grand', 'noble', 'rapid',
-];
-const ID_NOUNS = [
-  'wolf', 'moon', 'star', 'river', 'tiger', 'panda', 'falcon', 'otter',
-  'fox', 'bear', 'lion', 'eagle', 'whale', 'dolphin', 'rabbit', 'turtle',
-  'phoenix', 'dragon', 'comet', 'planet', 'nebula', 'galaxy', 'aurora', 'eclipse',
-  'harbor', 'island', 'meadow', 'valley', 'canyon', 'summit', 'lagoon', 'oasis',
-  'willow', 'lotus', 'jasmine', 'tulip', 'orchid', 'bamboo', 'maple', 'cedar',
-  'violin', 'guitar', 'piano', 'melody', 'rhythm', 'poem', 'story', 'letter',
-  'lantern', 'candle', 'mirror', 'compass', 'anchor', 'voyager', 'wanderer', 'dreamer',
-  'knight', 'wizard', 'pirate', 'hunter', 'keeper', 'seeker', 'rider', 'sailor',
-];
-
 // ---------- DB ----------
-let db = { users: {}, usedIds: [], friendships: [], messages: [], sessions: {} };
-function loadDb() {
-  try { db = JSON.parse(fs.readFileSync(DB_PATH, 'utf8')); }
-  catch { saveDb(); }
-  db.users ||= {}; db.usedIds ||= []; db.friendships ||= []; db.messages ||= []; db.sessions ||= {};
-}
+// usedUsernames = every username EVER used (current, changed-away, and legacy
+// word-IDs). A name in there can never be registered again by anyone, so nobody
+// can impersonate you by grabbing your old username. usedIds is the legacy name
+// for the same list; both are kept in sync so old DBs/rollbacks still work.
+let db = { users: {}, usedIds: [], usedUsernames: [], friendships: [], messages: [], sessions: {} };
 let saveTimer = null;
 function saveDb() {
   fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
@@ -66,35 +58,99 @@ function saveDb() {
   fs.renameSync(tmp, DB_PATH); // atomic-ish
 }
 function saveSoon() { clearTimeout(saveTimer); saveTimer = setTimeout(saveDb, 100); }
+
+const normalizeUsername = raw => String(raw ?? '').trim().replace(/^@+/, '').toLowerCase().slice(0, 40);
+function reserveUsername(name) {
+  const n = normalizeUsername(name);
+  if (!n) return;
+  if (!db.usedUsernames.includes(n)) db.usedUsernames.push(n);
+  if (!db.usedIds.includes(n)) db.usedIds.push(n);
+}
+// Migrate legacy accounts in place: word-ID (or old MOON-XXXX-XXXX) becomes the
+// username, display name/PIN/friends/chats/mood/voice notes all stay as they are.
+function migrateDb() {
+  db.users ||= {}; db.usedIds ||= []; db.usedUsernames ||= [];
+  db.friendships ||= []; db.messages ||= []; db.sessions ||= {};
+  // Union of both ever-used lists, normalised.
+  const everUsed = new Set([...db.usedIds, ...db.usedUsernames].map(normalizeUsername).filter(Boolean));
+  db.usedUsernames = [...everUsed]; db.usedIds = [...everUsed];
+  let changed = false;
+  for (const [key, user] of Object.entries(db.users)) {
+    const username = normalizeUsername(user.username || user.id || key);
+    if (username && username !== key && !db.users[username]) {
+      // e.g. legacy uppercase MOON-XXXX-XXXX -> lowercase username; rewire refs.
+      delete db.users[key];
+      for (const fr of db.friendships) { if (fr.a === key) fr.a = username; if (fr.b === key) fr.b = username; }
+      for (const m of db.messages) { if (m.from === key) m.from = username; if (m.to === key) m.to = username; }
+      for (const sess of Object.values(db.sessions)) if (sess.userId === key) sess.userId = username;
+      db.users[username] = user; changed = true;
+    }
+    user.id = db.users[username] === user ? username : key;
+    user.username = user.id;
+    if (!user.name) { user.name = user.username; changed = true; } // display name defaults to username
+    user.idChanges ||= {};
+    reserveUsername(user.username); // current names are reserved forever too
+  }
+  if (changed) saveDb();
+}
+function loadDb() {
+  try { db = JSON.parse(fs.readFileSync(DB_PATH, 'utf8')); }
+  catch { saveDb(); }
+  migrateDb();
+}
 loadDb();
 
 // ---------- helpers ----------
-const usedIdSet = () => new Set(db.usedIds.map(id => String(id).toLowerCase()));
-const pick = arr => arr[crypto.randomInt(arr.length)];
-function generateId() {
-  const used = usedIdSet();
-  for (let attempt = 0; attempt < 10000; attempt++) {
-    // Short, friendly numbers first (silent-wolf-42); widen only if the
-    // friendly space ever gets crowded, so IDs stay unique forever.
-    const num = attempt < 2000 ? crypto.randomInt(2, 100) : crypto.randomInt(100, 1000);
-    const id = `${pick(ID_ADJECTIVES)}-${pick(ID_NOUNS)}-${num}`;
-    if (!used.has(id) && !db.users[id]) return id; // uniqueness enforced; never reused (usedIds keeps every ID ever issued)
+const usedUsernameSet = () => new Set(db.usedUsernames.map(normalizeUsername));
+// Returns { ok, username, error? } — format only, not availability.
+function validateUsername(raw) {
+  const username = normalizeUsername(raw);
+  if (!username) return { ok: false, username, error: 'Choose a username.' };
+  if (username.length < 3 || username.length > 20)
+    return { ok: false, username, error: 'Username must be 3-20 characters.' };
+  if (!USERNAME_RE.test(username) || username.includes('..') || /[._-]$/.test(username))
+    return { ok: false, username, error: 'Use lowercase letters, numbers, _ . or - , starting with a letter or number.' };
+  if (RESERVED_USERNAMES.has(username))
+    return { ok: false, username, error: 'That username is reserved. Pick another one.' };
+  return { ok: true, username };
+}
+// Available = valid format AND never used by anyone (current or in the past).
+function usernameStatus(raw, currentUser = null) {
+  const v = validateUsername(raw);
+  if (!v.ok) return { username: v.username, valid: false, available: false, reason: 'invalid', error: v.error, suggestions: suggestUsernames(v.username) };
+  if (currentUser && v.username === currentUser.username)
+    return { username: v.username, valid: true, available: false, reason: 'yours', error: 'That is already your username.', suggestions: [] };
+  if (db.users[v.username] || usedUsernameSet().has(v.username))
+    return { username: v.username, valid: true, available: false, reason: 'taken', error: 'That username is taken. Nobody else can have it — try one of these:', suggestions: suggestUsernames(v.username) };
+  return { username: v.username, valid: true, available: true, suggestions: [] };
+}
+// Suggestions that are actually available right now (checked, not just guessed).
+function suggestUsernames(base) {
+  const cleanBase = normalizeUsername(base).replace(/[^a-z0-9_.-]/g, '').replace(/^[._-]+/, '').replace(/[._-]+$/, '') || 'sayhi-friend';
+  const fit = suffix => (cleanBase.slice(0, 20 - suffix.length) + suffix).replace(/[._-]+$/, '');
+  const candidates = [];
+  for (let n = 1; n <= 99; n++) candidates.push(fit(String(n)), fit('_' + n), fit('.' + n));
+  candidates.push(fit('_hi'), fit('-hi'), fit('_2am'), fit('2am'), fit('_official'));
+  const out = [];
+  const used = usedUsernameSet();
+  for (const c of candidates) {
+    if (out.length >= 5) break;
+    if (c === cleanBase || out.includes(c)) continue;
+    if (validateUsername(c).ok && !db.users[c] && !used.has(c)) out.push(c);
   }
-  throw new Error('Could not generate unique ID');
+  return out;
 }
-// IDs are case-insensitive to type: "Silent-Wolf-42", "SILENT-WOLF-42" and
-// "silent-wolf-42" all find the same person. Old MOON-XXXX-XXXX IDs issued
-// before this change keep working too. Returns the canonical stored ID when
-// the user exists, otherwise the normalised input (for clean 404s).
+// Usernames are case-insensitive to type: "@Witty-Unicorn-34" finds
+// witty-unicorn-34. Returns the canonical stored username when the user
+// exists, otherwise the normalised input (for clean 404s).
 function canonicalId(raw) {
-  const input = String(raw ?? '').trim().slice(0, 40);
+  const input = normalizeUsername(raw);
   if (db.users[input]) return input;
-  const lower = input.toLowerCase();
-  if (db.users[lower]) return lower;
-  const upper = input.toUpperCase();
-  if (db.users[upper]) return upper;
-  return lower;
+  const original = String(raw ?? '').trim().slice(0, 40);
+  if (db.users[original]) return original; // pre-migration safety net
+  return input;
 }
+const canonicalUsername = canonicalId;
 function hashPin(pin, salt = crypto.randomBytes(16).toString('hex')) {
   const hash = crypto.scryptSync(String(pin), salt, 64).toString('hex');
   return { salt, hash };
@@ -118,12 +174,25 @@ function authUser(req) {
   return s ? db.users[s.userId] || null : null;
 }
 const monthKey = () => new Date().toISOString().slice(0, 7); // YYYY-MM (UTC)
-function idChangesLeft(user) {
+// Username changes: max 5/month (same counter legacy ID changes used).
+function usernameChangesLeft(user) {
   const used = (user.idChanges && user.idChanges[monthKey()]) || 0;
-  return Math.max(0, MAX_ID_CHANGES_PER_MONTH - used);
+  return Math.max(0, MAX_USERNAME_CHANGES_PER_MONTH - used);
 }
+const idChangesLeft = usernameChangesLeft; // legacy alias
 const clean = (s, max) => String(s ?? '').trim().slice(0, max);
-const publicUser = u => u && ({ id: u.id, name: u.name, avatar: u.avatar, mood: u.mood || null, online: isOnline(u.id), lastSeen: u.lastSeen });
+// id === username internally; both are exposed so old clients keep working.
+// name is the editable display name, separate from the unique username.
+const publicUser = u => u && ({
+  id: u.id, username: u.username || u.id,
+  name: u.name, displayName: u.name,
+  avatar: u.avatar, mood: u.mood || null, online: isOnline(u.id), lastSeen: u.lastSeen,
+});
+const sessionPayload = user => ({
+  user: publicUser(user),
+  usernameChangesLeft: usernameChangesLeft(user),
+  idChangesLeft: usernameChangesLeft(user), // legacy alias
+});
 
 // presence via SSE connections
 const sseClients = new Map(); // userId -> Set<res>
@@ -134,7 +203,7 @@ function pushEvent(userId, event, data) {
   for (const res of set) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 }
 function broadcastPresence(user) {
-  for (const f of friendsOf(user.id)) pushEvent(f, 'presence', { id: user.id, online: isOnline(user.id), lastSeen: user.lastSeen });
+  for (const f of friendsOf(user.id)) pushEvent(f, 'presence', { id: user.id, username: user.username, online: isOnline(user.id), lastSeen: user.lastSeen });
 }
 function friendsOf(id) {
   const out = [];
@@ -188,45 +257,65 @@ const server = http.createServer(async (req, res) => {
     if (!p.startsWith('/api/')) return serveStatic(req, res, p);
     if (rateLimited(ip, 'api', 240)) return send(res, 429, { error: 'Too many requests, slow down.' });
 
-    // --- instant signup: enter app -> unique ID immediately ---
-    if (p === '/api/instant' && req.method === 'POST') {
-      if (rateLimited(ip, 'auth', 20)) return send(res, 429, { error: 'Too many signups, try again in a minute.' });
+    // --- live username availability (as you type; also used before a change) ---
+    // GET /api/username/available?username=vinam
+    // -> { username, valid, available, reason?, error?, suggestions[] }
+    // Suggestions are checked and actually available. Auth is optional; when
+    // logged in, your own current username reports reason:"yours".
+    if ((p === '/api/username/available' || p === '/api/usernames/available') && req.method === 'GET') {
+      if (rateLimited(ip, 'avail', 120)) return send(res, 429, { error: 'Too many checks, slow down a little.' });
+      const status = usernameStatus(url.searchParams.get('username') || '', authUser(req));
+      return send(res, 200, status);
+    }
+
+    // --- create account: choose your own unique username + PIN ---
+    // (/api/instant kept as a legacy path, but it now also requires a chosen
+    // username — SayHi no longer hands out random IDs.)
+    if ((p === '/api/signup' || p === '/api/register' || p === '/api/instant') && req.method === 'POST') {
+      if (rateLimited(ip, 'signup', 30)) return send(res, 429, { error: 'Too many signups, try again in a minute.' });
       const body = await readBody(req);
-      let pin = clean(body.pin, 8);
-      let generatedPin = null;
-      if (!pin) { generatedPin = String(crypto.randomInt(100000, 1000000)); pin = generatedPin; }
+      const status = usernameStatus(body.username ?? body.id);
+      if (!status.valid) return send(res, 400, { error: status.error, username: status.username, suggestions: status.suggestions });
+      if (!status.available)
+        return send(res, 409, { error: status.error, username: status.username, suggestions: status.suggestions });
+      const pin = clean(body.pin, 8);
       if (!/^\d{4,8}$/.test(pin)) return send(res, 400, { error: 'PIN must be 4-8 digits.' });
-      const id = generateId();
+      const username = status.username;
       const user = {
-        id, name: clean(body.name, 30) || 'SayHi friend',
+        id: username, username,
+        // Display name is separate from the username and editable anytime;
+        // it defaults to the username when not given.
+        name: clean(body.name ?? body.displayName, 30) || username,
         avatar: clean(body.avatar, 8) || '🌙',
         pin: hashPin(pin), mood: null, createdAt: Date.now(), lastSeen: Date.now(), idChanges: {},
       };
-      db.users[id] = user;
-      db.usedIds.push(id); // never reused, even after change/delete
+      db.users[username] = user;
+      reserveUsername(username); // unique forever, never reused by anyone
       saveDb();
-      return send(res, 201, { user: publicUser(user), token: createSession(id), idChangesLeft: idChangesLeft(user), ...(generatedPin ? { generatedPin } : {}) });
+      return send(res, 201, { ...sessionPayload(user), token: createSession(username) });
     }
 
-    // --- login back with ID + PIN ---
+    // --- login with username + PIN (legacy word-ID usernames work too) ---
     if (p === '/api/login' && req.method === 'POST') {
-      if (rateLimited(ip, 'auth', 20)) return send(res, 429, { error: 'Too many tries, wait a minute.' });
+      if (rateLimited(ip, 'login', 20)) return send(res, 429, { error: 'Too many tries, wait a minute.' });
       const body = await readBody(req);
-      const user = db.users[canonicalId(body.id)];
-      if (!user || !verifyPin(clean(body.pin, 8), user.pin)) return send(res, 401, { error: 'Wrong ID or PIN.' });
+      const user = db.users[canonicalId(body.username ?? body.id)];
+      if (!user || !verifyPin(clean(body.pin, 8), user.pin)) return send(res, 401, { error: 'Wrong username or PIN.' });
       user.lastSeen = Date.now(); saveSoon();
-      return send(res, 200, { user: publicUser(user), token: createSession(user.id), idChangesLeft: idChangesLeft(user) });
+      return send(res, 200, { ...sessionPayload(user), token: createSession(user.id) });
     }
 
     const me = authUser(req);
     if (!me) return send(res, 401, { error: 'Please log in.' });
 
     if (p === '/api/me' && req.method === 'GET')
-      return send(res, 200, { user: publicUser(me), idChangesLeft: idChangesLeft(me) });
+      return send(res, 200, sessionPayload(me));
 
     if (p === '/api/me' && req.method === 'PATCH') {
       const body = await readBody(req);
-      if (body.name !== undefined) me.name = clean(body.name, 30) || me.name;
+      // Display name only — changing the username is its own endpoint below.
+      if (body.name !== undefined || body.displayName !== undefined)
+        me.name = clean(body.name ?? body.displayName, 30) || me.username;
       if (body.avatar !== undefined) me.avatar = clean(body.avatar, 8) || me.avatar;
       if (body.mood !== undefined) {
         if (body.mood === null) me.mood = null;
@@ -235,36 +324,48 @@ const server = http.createServer(async (req, res) => {
           if (!preset) return send(res, 400, { error: 'Pick a mood from the list.' });
           me.mood = { ...preset, text: clean(body.mood.text, 60), updatedAt: Date.now() };
         }
-        for (const f of friendsOf(me.id)) pushEvent(f, 'mood', { id: me.id, mood: me.mood });
+        for (const f of friendsOf(me.id)) pushEvent(f, 'mood', { id: me.id, username: me.username, mood: me.mood });
       }
       saveSoon();
-      return send(res, 200, { user: publicUser(me), idChangesLeft: idChangesLeft(me) });
+      return send(res, 200, sessionPayload(me));
     }
 
-    // --- change ID: max 5/month, old ID retired forever ---
-    if (p === '/api/me/change-id' && req.method === 'POST') {
-      if (idChangesLeft(me) <= 0)
-        return send(res, 403, { error: `ID change limit reached (${MAX_ID_CHANGES_PER_MONTH}/month). Try next month.`, idChangesLeft: 0 });
-      const oldId = me.id;
-      const newId = generateId();
+    // --- change username: max 5/month, availability-checked, old name retired forever ---
+    // The old username stays reserved forever (nobody, including you, can take
+    // it again) so nobody can impersonate your old identity. Friends, chats,
+    // mood and voice notes follow you to the new username automatically.
+    if ((p === '/api/me/change-username' || p === '/api/me/change-id') && req.method === 'POST') {
+      const body = await readBody(req);
+      const status = usernameStatus(body.username ?? body.newUsername ?? body.id, me);
+      if (!status.valid) return send(res, 400, { error: status.error, username: status.username, suggestions: status.suggestions });
+      if (!status.available)
+        return send(res, 409, { error: status.error, username: status.username, suggestions: status.suggestions });
+      if (usernameChangesLeft(me) <= 0)
+        return send(res, 403, { error: `Username change limit reached (${MAX_USERNAME_CHANGES_PER_MONTH}/month). Try next month.`, usernameChangesLeft: 0, idChangesLeft: 0 });
+      const oldUsername = me.username;
+      const newUsername = status.username;
       me.idChanges[monthKey()] = (me.idChanges[monthKey()] || 0) + 1;
-      delete db.users[oldId];
-      me.id = newId;
-      db.users[newId] = me;
-      db.usedIds.push(newId); // oldId stays in usedIds -> never reused
-      for (const fr of db.friendships) { if (fr.a === oldId) fr.a = newId; if (fr.b === oldId) fr.b = newId; }
-      for (const m of db.messages) { if (m.from === oldId) m.from = newId; if (m.to === oldId) m.to = newId; }
-      for (const s of Object.values(db.sessions)) if (s.userId === oldId) s.userId = newId;
+      delete db.users[oldUsername];
+      me.id = newUsername; me.username = newUsername;
+      db.users[newUsername] = me;
+      reserveUsername(newUsername); // oldUsername stays reserved -> never reused
+      for (const fr of db.friendships) { if (fr.a === oldUsername) fr.a = newUsername; if (fr.b === oldUsername) fr.b = newUsername; }
+      for (const m of db.messages) { if (m.from === oldUsername) m.from = newUsername; if (m.to === oldUsername) m.to = newUsername; }
+      for (const sess of Object.values(db.sessions)) if (sess.userId === oldUsername) sess.userId = newUsername;
+      if (sseClients.has(oldUsername)) { sseClients.set(newUsername, sseClients.get(oldUsername)); sseClients.delete(oldUsername); }
       saveDb();
-      for (const f of friendsOf(newId)) pushEvent(f, 'friend-id-changed', { oldId, newId });
-      return send(res, 200, { user: publicUser(me), idChangesLeft: idChangesLeft(me), oldId });
+      for (const f of friendsOf(newUsername)) {
+        pushEvent(f, 'friend-username-changed', { oldUsername, newUsername, oldId: oldUsername, newId: newUsername });
+        pushEvent(f, 'friend-id-changed', { oldId: oldUsername, newId: newUsername }); // legacy listeners
+      }
+      return send(res, 200, { ...sessionPayload(me), oldUsername, oldId: oldUsername });
     }
 
-    // --- lookup by ID ---
+    // --- lookup by username (legacy word-ID usernames included) ---
     const lookup = /^\/api\/users\/(.+)$/.exec(p);
     if (lookup && req.method === 'GET') {
       const u = db.users[canonicalId(decodeURIComponent(lookup[1]))];
-      if (!u) return send(res, 404, { error: 'No one with that ID.' });
+      if (!u) return send(res, 404, { error: 'No one with that username.' });
       const fr = findFriendship(me.id, u.id);
       return send(res, 200, { user: publicUser(u), relation: !fr ? 'none' : fr.status === 'accepted' ? 'friends' : fr.a === me.id ? 'requested' : 'incoming' });
     }
@@ -272,9 +373,9 @@ const server = http.createServer(async (req, res) => {
     // --- friend request ---
     if (p === '/api/friends/request' && req.method === 'POST') {
       const body = await readBody(req);
-      const targetId = canonicalId(body.id);
-      if (targetId === me.id) return send(res, 400, { error: "That's your own ID 🙂" });
-      if (!db.users[targetId]) return send(res, 404, { error: 'No one with that ID.' });
+      const targetId = canonicalId(body.username ?? body.id);
+      if (targetId === me.id) return send(res, 400, { error: "That's your own username 🙂" });
+      if (!db.users[targetId]) return send(res, 404, { error: 'No one with that username.' });
       const existing = findFriendship(me.id, targetId);
       if (existing) return send(res, 409, { error: existing.status === 'accepted' ? 'Already friends.' : 'Request already pending.' });
       db.friendships.push({ a: me.id, b: targetId, status: 'pending', createdAt: Date.now() });
@@ -285,9 +386,9 @@ const server = http.createServer(async (req, res) => {
 
     if (p === '/api/friends/respond' && req.method === 'POST') {
       const body = await readBody(req);
-      const fromId = canonicalId(body.fromId);
+      const fromId = canonicalId(body.fromUsername ?? body.fromId);
       const fr = db.friendships.find(f => f.a === fromId && f.b === me.id && f.status === 'pending');
-      if (!fr) return send(res, 404, { error: 'No pending request from that ID.' });
+      if (!fr) return send(res, 404, { error: 'No pending request from that username.' });
       if (body.accept) { fr.status = 'accepted'; pushEvent(fromId, 'friend-accepted', { from: publicUser(me) }); }
       else db.friendships = db.friendships.filter(f => f !== fr);
       saveDb();
@@ -320,7 +421,7 @@ const server = http.createServer(async (req, res) => {
       if (rateLimited(ip, 'msg', 120)) return send(res, 429, { error: 'Sending too fast.' });
       // Voice notes arrive as base64, so this route allows a bigger body.
       const body = await readBody(req, MAX_VOICE_BYTES * 1.4 + 20000);
-      const toId = canonicalId(body.toId);
+      const toId = canonicalId(body.toUsername ?? body.toId);
       const fr = findFriendship(me.id, toId);
       if (!fr || fr.status !== 'accepted') return send(res, 403, { error: 'You are not friends yet.' });
       let msg;
@@ -369,4 +470,4 @@ const server = http.createServer(async (req, res) => {
 });
 
 if (require.main === module) server.listen(PORT, () => console.log(`SayHi running on http://localhost:${PORT}`));
-module.exports = { server, generateId, canonicalId, MAX_ID_CHANGES_PER_MONTH, MOODS, MAX_VOICE_SECONDS, MAX_VOICE_BYTES };
+module.exports = { server, validateUsername, usernameStatus, suggestUsernames, normalizeUsername, canonicalId, canonicalUsername, MAX_USERNAME_CHANGES_PER_MONTH, MAX_ID_CHANGES_PER_MONTH, MOODS, MAX_VOICE_SECONDS, MAX_VOICE_BYTES };

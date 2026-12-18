@@ -34,3 +34,8 @@ header{display:flex;align-items:center;gap:10px;padding:6px 0 14px}
 #voicePreview{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px}
 #voicePreview audio{flex:1;min-width:160px}
 #micBtn{min-width:52px}
+.avail{min-height:20px;font-size:14px;margin:2px 0;text-align:left}
+.avail.ok{color:#5eeaa0}.avail.bad{color:#ff9a9a}
+.suggestions{display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 8px}
+button:disabled{opacity:.45;cursor:not-allowed}
+#changeUsernameCard{margin-top:10px;text-align:left}
